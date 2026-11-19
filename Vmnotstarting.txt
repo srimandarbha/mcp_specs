@@ -1,0 +1,83 @@
+Addendum A1 to requirement v3: VMI Scheduled, launcher pod Running (handover failure)
+Source: Red Hat solution supplied by the team (full text, OpenShift Virtualization 4.10 era, log example from 2023). Verification: VERIFIED for the article's version; confirm wording on your version.
+1. Case
+The VM shows Starting in the UI.
+The VMI phase is Scheduled and the node is set.
+The virt-launcher pod is 1/1 Ready and Running on the same node.
+The VMI stays in Scheduled. The VM does not reach Running.
+2. Root cause (from the article)
+The Scheduled phase is set when the launcher pod is ready and control is handed to virt-handler on the same node. If virt-handler cannot communicate with the launcher, the VMI stays in Scheduled.
+One documented cause: the socket virt-handler uses to reach the launcher is missing. The virt-handler log shows:
+error connecting to domain-notify.sock for proxy connection
+reason: dial unix /var/run/kubevirt/domain-notify.sock: connect: no such file or directory
+The documented fix is to restart the virt-handler pod on that node. The article does not say whether this affects other VMs on the node, so that must be confirmed before any automated restart.
+3. Checks to add
+#
+Check
+Source
+Verification
+H1
+Launcher pod node equals VMI nodeName
+Pod, VMI
+VERIFIED (article)
+H2
+virt-handler pod on that node: Ready, restart count, start time
+Pod, metrics
+VERIFIED (article)
+H3
+virt-handler log lines on that node, last hour, containing "domain-notify.sock" or "connect: no such file or directory" or "error connecting"
+Splunk, node-scoped
+Log text VERIFIED for the article's version
+H4
+virt-handler restarted within the last 10 minutes
+Pod start time
+Design
+H5
+Taints: only relevant if the launcher is Pending (FailedScheduling). For a Running launcher, record "not applicable". Note any NoExecute taint on the node, since it can evict the launcher later.
+Node spec.taints
+VERIFIED (article's taint check applies to Pending pods)
+4. New Splunk search (node-scoped)
+The current Splunk tool is VM-scoped. This case needs a node-scoped search for virt-handler errors. Add it as a mode of the Splunk script, using the same one-hour window and the same single-call budget:
+Scope: container virt-handler, namespace openshift-cnv, node equal to the VMI node
+Filter: error level, and message contains the socket or connection text in H3
+Output: count and first and last timestamp per message
+Limit: the article's example was a VM stuck for days. The socket error appears in the one-hour window only while the fault persists. If the errors have aged out, the logs cannot confirm the cause, and the report must say so.
+5. Decision rules
+Rule
+Condition
+Decision
+Action
+R15a
+Launcher Running and VMI Scheduled beyond threshold, virt-handler Ready on the node, and H3 finds the socket or connection error for this node
+handover_failure
+none in pilot; escalation includes the article's remedy (restart virt-handler on that node)
+R15b
+Same state as R15a, but H4 shows virt-handler restarted in the last 10 minutes
+wait_recovery
+none
+R15
+Same state as R15a, no H3 match in the window
+escalate_launcher_running
+none; attach virt-handler logs and must-gather
+R15c
+Launcher Pending, not Running
+Not R15a. Use E1 and E4 (scheduling and taints).
+per E1
+Confidence:
+high: R15a with the H3 log match and fresh evidence
+medium: R15 with no log match
+low: virt-handler pod missing or not determined on the node
+6. Acceptance criteria
+Launcher Running, VMI Scheduled beyond threshold, and the socket error in node-scoped logs: decision handover_failure, confidence high, remedy named, action none.
+Same state, no log match: escalate_launcher_running, confidence medium, and the report states that logs may have aged out of the one-hour window.
+virt-handler restarted in the last 10 minutes: wait_recovery.
+Launcher Pending: the handover rule does not fire, and scheduling and taint checks apply.
+A NoExecute taint on the node is reported as a future eviction risk, not as the cause of the Scheduled state.
+7. Open items before any automated remedy
+Confirm whether restarting virt-handler on one node affects running VMs on that node, on your CNV version.
+Confirm the socket path and log wording on your version.
+Confirm the Splunk field names for node and container.
+Decide whether the restart is a Tier 2 action (approval plus capacity pre-check), as the pilot's action policy suggests.
+8. Sources
+Red Hat solution supplied by the team: "Scheduled VMI with virt-launcher Running" (root cause, virt-handler socket error, restart remedy, taint check)
+Requirement v3, section 2 D3 and rule R15 (this addendum refines them)
